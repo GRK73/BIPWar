@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="성을 지키면서 적의 성을 부수는 횡스크롤 디펜스 게임">
+<title>BIPWar</title>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#33293f;touch-action:none;font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:#33293f}
+#canvas{display:block;outline:none}
+#load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#a9d8f7;text-align:center;padding:16px}
+#load img{width:min(168px,30vh);height:auto}
+#load h1{margin:0;font-size:min(56px,14vh);font-weight:900;color:#fff8ec;-webkit-text-stroke:10px #33293f;paint-order:stroke fill}
+#bar{width:min(420px,76vw);height:22px;border:4px solid #33293f;border-radius:15px;background:#fff8ec;overflow:hidden}
+#fill{height:100%;width:0;background:#ff8fb0;transition:width .2s}
+#say{font-size:17px;font-weight:700;line-height:1.5;min-height:3em;white-space:pre-line}
+#turn{display:none;position:fixed;inset:0;z-index:5;background:#4b3f5c;color:#fff8ec;font-size:21px;font-weight:700;align-items:center;justify-content:center;text-align:center;line-height:1.7}
+@media (orientation:portrait) and (max-width:820px) and (pointer:coarse){#turn{display:flex}}
+#code{display:none;position:fixed;inset:0;z-index:9;background:rgba(51,41,63,.6);align-items:center;justify-content:center}
+#code>div{width:min(520px,86vw);background:#fff8ec;border:4px solid #33293f;border-radius:22px;padding:18px 22px;box-sizing:border-box}
+#code p{margin:0 0 10px;font-size:17px;font-weight:700}
+#code textarea{width:100%;height:min(130px,30vh);box-sizing:border-box;border:3px solid #33293f;border-radius:12px;padding:8px;font-size:16px;resize:none;touch-action:auto;word-break:break-all}
+#code nav{display:flex;gap:10px;justify-content:flex-end;margin-top:12px}
+#code button{font:700 17px inherit;font-family:inherit;font-weight:700;font-size:17px;padding:9px 22px;border:4px solid #33293f;border-radius:14px;background:#fff8ec;color:#33293f;cursor:pointer}
+#code #yes{background:#ffe9a8}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="load"><img src="index.icon.png" alt=""><h1>BIPWar</h1><div id="bar"><div id="fill"></div></div><div id="say">게임을 받는 중</div></div>
+<div id="turn">휴대폰을 가로로 돌려 주세요</div>
+<div id="code"><div><p id="ask"></p><textarea id="text" spellcheck="false" autocomplete="off"></textarea><nav><button id="no">닫기</button><button id="yes"></button></nav></div></div>
+<script src="index.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+// ── 저장 코드를 주고받는 창. ui/settings_panel.gd가 부른다
+window.bipCode = {
+	done: null,
+	open(ask, yes, text, read, done) {
+		if (document.fullscreenElement) document.exitFullscreen();   // 전체 화면에서는 이 창이 게임에 가려진다
+		$("ask").textContent = ask; $("yes").textContent = yes; $("text").value = text; $("text").readOnly = read;
+		this.done = done; $("code").style.display = "flex"; $("text").focus(); if (read) $("text").select();
+	},
+	shut() { $("code").style.display = "none"; $("canvas").focus(); },
+	show(code) {
+		this.open("저장 코드예요. 다른 기기의 설정에서 불러오면 이어서 할 수 있어요.", "복사", code, true, async () => {
+			try { await navigator.clipboard.writeText(code); } catch (e) { $("text").select(); document.execCommand("copy"); }
+			$("yes").textContent = "복사 완료!";
+		});
+	},
+	ask(back) {
+		this.open("저장 코드를 붙여 넣어 주세요.", "확인", "", false, () => { const t = $("text").value; this.shut(); back(t); });
+	},
+};
+$("yes").onclick = () => window.bipCode.done();
+$("no").onclick = () => window.bipCode.shut();
+
+// ── 큰 게임 파일은 조각으로 나뉘어 있다. 받은 조각은 브라우저에 두고 다음에 다시 쓴다
+const PIECES = /*PIECES*/[["pck/a34bcd3acc_00.bin", 20000000], ["pck/a34bcd3acc_01.bin", 20000000], ["pck/a34bcd3acc_02.bin", 20000000], ["pck/a34bcd3acc_03.bin", 20000000], ["pck/a34bcd3acc_04.bin", 20000000], ["pck/a34bcd3acc_05.bin", 20000000], ["pck/a34bcd3acc_06.bin", 20000000], ["pck/a34bcd3acc_07.bin", 18500520]]/*END*/;   // [[파일 이름, 크기], ...] web/pack_web.py가 채운다
+const plain = window.fetch.bind(window);
+async function piece([name, size]) {
+	let box = null;
+	try { box = await caches.open("bipwar"); const had = await box.match(name); if (had) { const b = new Uint8Array(await had.arrayBuffer()); if (b.length === size) return b; } } catch (e) {}
+	for (let go = 0; ; go++) {
+		try {
+			const r = await plain(name); if (!r.ok) throw new Error(name + " " + r.status);
+			const b = new Uint8Array(await r.arrayBuffer()); if (b.length !== size) throw new Error(name + " 크기가 다름");
+			try { if (box) await box.put(name, new Response(b)); } catch (e) {}
+			return b;
+		} catch (e) { if (go >= 2) throw e; await new Promise(f => setTimeout(f, 800 * (go + 1))); }
+	}
+}
+if (PIECES.length) {
+	window.fetch = (what, how) => {
+		if (!/(^|\/)index\.pck$/.test(String(what && what.url || what))) return plain(what, how);
+		let i = 0;
+		const body = new ReadableStream({ async pull(c) {
+			if (i >= PIECES.length) return c.close();
+			try { c.enqueue(await piece(PIECES[i++])); } catch (e) { c.error(e); }
+		} }, { highWaterMark: 0 });
+		return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "application/octet-stream" } }));
+	};
+	caches && caches.open("bipwar").then(async box => {   // 예전 버전의 조각을 치운다
+		const now = PIECES.map(p => new URL(p[0], location.href).href);
+		for (const k of await box.keys()) if (!now.includes(k.url)) box.delete(k);
+	}).catch(() => {});
+}
+
+// ── 윈도우 브라우저(D3D11)는 자주 바뀐다고 표시한 버퍼를 아주 느리게 그린다. 모두 고정으로 표시하면 초당 6장이 60장이 된다(그림은 같다)
+if (/Windows/.test(navigator.userAgent) && window.WebGL2RenderingContext) {
+	const P = WebGL2RenderingContext.prototype, put = P.bufferData;
+	P.bufferData = function (to, data, use, ...rest) { return put.call(this, to, data, 0x88E4, ...rest); };
+}
+
+// ── 시작
+const THREADS = false;
+const CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":158500520,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const engine = new Engine(CONFIG);
+const fail = why => { console.error(why); $("bar").style.display = "none"; $("say").textContent = "게임을 열지 못했어요. 새로고침해 주세요.\n" + (why && why.message || why); $("load").style.display = "flex"; };
+const missing = Engine.getMissingFeatures({ threads: THREADS });
+if (missing.length) fail("이 브라우저에서는 할 수 없어요: " + missing.join(", "));
+else engine.startGame({ onProgress(now, all) {
+	if (!all) return;
+	const p = Math.min(now / all, 1); $("fill").style.width = p * 100 + "%";
+	$("say").textContent = p < 1 ? `게임을 받는 중 ${Math.round(now / 1e6)} / ${Math.round(all / 1e6)}MB\n처음에만 오래 걸려요` : "여는 중";
+} }).then(() => { $("load").style.display = "none"; $("canvas").focus(); }, fail);
+</script>
+</body>
+</html>
+
